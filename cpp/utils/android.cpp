@@ -38,15 +38,24 @@ void store_library_name()
 
 std::string jni_get_string(JNIEnv* env, jstring str)
 {
-  if (str == nullptr) {
-    return "";
-  }
+    if (env == nullptr || str == nullptr) {
+        return "";
+    }
 
-  jboolean is_copy;
-  const char* chars = env->GetStringUTFChars(str, &is_copy);
-  std::string cpp_str = chars;
-  env->ReleaseStringUTFChars(str, chars);
-  return cpp_str;
+    jboolean is_copy = JNI_FALSE;
+    const char* chars = env->GetStringUTFChars(str, &is_copy);
+
+    if (chars == nullptr) {
+        if (env->ExceptionCheck()) {
+            env->ExceptionClear();
+        }
+        return "";
+    }
+
+    std::string cpp_str(chars);
+    env->ReleaseStringUTFChars(str, chars);
+
+    return cpp_str;
 }
 
 void jni_init_context_and_classloader(JNIEnv* env)
@@ -78,36 +87,114 @@ void jni_init_context_and_classloader(JNIEnv* env)
 
 void jni_init_external_storage(JNIEnv* env)
 {
-  jclass c_context = env->GetObjectClass(g_context);
+    if (env == nullptr || g_context == nullptr) {
+        return;
+    }
 
-  // Get objects
-  jmethodID m_get_external_files_dir = env->GetMethodID(c_context,
-      "getExternalFilesDir", "(Ljava/lang/String;)Ljava/io/File;");
-  jobject o_external_files = env->CallObjectMethod(g_context, m_get_external_files_dir, nullptr);
-  jmethodID m_get_external_media_dirs = env->GetMethodID(c_context,
-      "getExternalMediaDirs", "()[Ljava/io/File;");
-  auto o_external_media_array = static_cast<jobjectArray>(env->CallObjectMethod(g_context, m_get_external_media_dirs));
-  jobject o_external_media = env->GetObjectArrayElement(o_external_media_array, 0);
-  env->DeleteLocalRef(o_external_media_array);
-  env->DeleteLocalRef(c_context);
+    auto clear_exception = [env]() {
+        if (env->ExceptionCheck()) {
+            env->ExceptionClear();
+        }
+    };
 
-  // Now, get paths from objects
-  jclass c_file = env->GetObjectClass(o_external_files);
-  jmethodID m_get_canonical_path = env->GetMethodID(c_file,
-      "getCanonicalPath", "()Ljava/lang/String;");
-  auto s_external_files_path = static_cast<jstring>(env->CallObjectMethod(o_external_files, m_get_canonical_path));
-  auto s_external_media_path = static_cast<jstring>(env->CallObjectMethod(o_external_media, m_get_canonical_path));
-  env->DeleteLocalRef(c_file);
-  env->DeleteLocalRef(o_external_media);
-  env->DeleteLocalRef(o_external_files);
+    jclass c_context = env->GetObjectClass(g_context);
+    if (c_context == nullptr) {
+        clear_exception();
+        return;
+    }
 
-  // And finally, convert paths to std::string
-  andutils::jni::get_external_storage() = jni_get_string(env, s_external_files_path);
-  andutils::jni::get_external_media() = jni_get_string(env, s_external_media_path);
+    jmethodID m_get_external_files_dir = env->GetMethodID(
+        c_context,
+        "getExternalFilesDir",
+        "(Ljava/lang/String;)Ljava/io/File;"
+    );
 
-  // Final cleanup
-  env->DeleteLocalRef(s_external_media_path);
-  env->DeleteLocalRef(s_external_files_path);
+    jmethodID m_get_external_media_dirs = env->GetMethodID(
+        c_context,
+        "getExternalMediaDirs",
+        "()[Ljava/io/File;"
+    );
+
+    if (m_get_external_files_dir == nullptr ||
+        m_get_external_media_dirs == nullptr) {
+        clear_exception();
+        env->DeleteLocalRef(c_context);
+        return;
+    }
+
+    jobject o_external_files = env->CallObjectMethod(
+        g_context, m_get_external_files_dir, nullptr
+    );
+    clear_exception();
+
+    jobjectArray media_array = static_cast<jobjectArray>(
+        env->CallObjectMethod(g_context, m_get_external_media_dirs)
+    );
+    clear_exception();
+
+    jobject o_external_media = nullptr;
+
+    if (media_array != nullptr && env->GetArrayLength(media_array) > 0) {
+        o_external_media = env->GetObjectArrayElement(media_array, 0);
+        clear_exception();
+    }
+
+    if (media_array != nullptr) {
+        env->DeleteLocalRef(media_array);
+    }
+
+    env->DeleteLocalRef(c_context);
+
+    jclass c_file = nullptr;
+
+    if (o_external_files != nullptr) {
+        c_file = env->GetObjectClass(o_external_files);
+    } else if (o_external_media != nullptr) {
+        c_file = env->GetObjectClass(o_external_media);
+    }
+
+    if (c_file == nullptr) {
+        clear_exception();
+        if (o_external_files != nullptr) env->DeleteLocalRef(o_external_files);
+        if (o_external_media != nullptr) env->DeleteLocalRef(o_external_media);
+        return;
+    }
+
+    jmethodID m_get_canonical_path = env->GetMethodID(
+        c_file, "getCanonicalPath", "()Ljava/lang/String;"
+    );
+
+    if (m_get_canonical_path != nullptr) {
+        jstring files_path = nullptr;
+        jstring media_path = nullptr;
+
+        if (o_external_files != nullptr) {
+            files_path = static_cast<jstring>(
+                env->CallObjectMethod(o_external_files, m_get_canonical_path)
+            );
+            clear_exception();
+        }
+
+        if (o_external_media != nullptr) {
+            media_path = static_cast<jstring>(
+                env->CallObjectMethod(o_external_media, m_get_canonical_path)
+            );
+            clear_exception();
+        }
+
+        andutils::jni::get_external_storage() = jni_get_string(env, files_path);
+        andutils::jni::get_external_media() = jni_get_string(env, media_path);
+
+        if (files_path != nullptr) env->DeleteLocalRef(files_path);
+        if (media_path != nullptr) env->DeleteLocalRef(media_path);
+    } else {
+        clear_exception();
+    }
+
+    env->DeleteLocalRef(c_file);
+
+    if (o_external_files != nullptr) env->DeleteLocalRef(o_external_files);
+    if (o_external_media != nullptr) env->DeleteLocalRef(o_external_media);
 }
 
 void jni_init_clipboard(JNIEnv* env)
